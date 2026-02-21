@@ -1,0 +1,348 @@
+"""Temporal workflow for research orchestration"""
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from datetime import datetime, timedelta
+from typing import Dict, Any, Optional
+import os
+
+from src.orchestration.state import ResearchState
+from src.orchestration.engine import OrchestrationEngine
+from src.orchestration.input_builder import AgentInputBuilder
+from src.security.flag_manager import SecurityFlagManager
+from . import activities
+
+# Workflow constants
+MAX_HEAL_ATTEMPTS = int(os.getenv("MAX_HEAL_ATTEMPTS", "3"))
+MIN_RETRIEVAL_CONFIDENCE = float(os.getenv("MIN_RETRIEVAL_CONFIDENCE", "0.6"))
+
+
+@workflow.defn
+class ResearchWorkflow:
+    """Research workflow with deterministic orchestration"""
+
+    @workflow.query
+    def get_current_state(self) -> Dict[str, Any]:
+        """Return current research state for API/job status."""
+        return getattr(self, "_current_state", {})
+
+    @workflow.query
+    def get_metrics(self) -> Dict[str, Any]:
+        """Return current metrics for API/job status."""
+        return getattr(self, "_metrics", {})
+
+    @workflow.run
+    async def run(
+        self,
+        query: str,
+        user_id: str,
+        max_cost: float = 100.0,
+        max_steps: int = 50,
+        max_runtime_minutes: int = 60,
+    ) -> str:
+        """Run research workflow"""
+        # Initialize state (workflows cannot use __init__, use local variables)
+        state: ResearchState = ResearchState(query=query, user_id=user_id, step_count=0)
+        state_version_counter: int = 0  # Workflow-controlled, deterministic
+        healing_attempts: Dict[str, int] = {}  # Per-agent retry tracking
+        start_time: datetime = workflow.info().start_time
+        job_id = workflow.info().workflow_id
+
+        # Queryable state for get_current_state / get_metrics (set deterministically in run)
+        self._start_time = start_time
+        self._max_steps = max_steps
+        self._current_state = {}
+        self._metrics = {}
+        self._sync_queryable_state(state, job_id)
+
+        # Persist initial state (deterministic version)
+        await workflow.execute_activity(
+            activities.save_state_snapshot,
+            args=(str(job_id), state.model_dump(), state_version_counter),
+            start_to_close_timeout=timedelta(seconds=30),
+        )
+        state_version_counter += 1
+
+        # Orchestration loop in workflow
+        engine = OrchestrationEngine()
+        input_builder = AgentInputBuilder()
+        flag_manager = SecurityFlagManager()
+
+        while not engine.should_terminate(state):
+            # Guardrails check
+            if not self._check_guardrails(state, start_time, max_cost, max_steps, max_runtime_minutes):
+                workflow.logger.warn("Guardrails triggered, terminating")
+                break
+
+            # Select next agent
+            next_agent = engine.select_next_agent(state)
+            if not next_agent:
+                break
+
+            # Build minimal input
+            agent_input = input_builder.build_agent_input(state, next_agent)
+
+            # Execute agent as separate activity (use workflow.uuid4() for determinism)
+            step_id = str(workflow.uuid4())
+            agent_result = await workflow.execute_activity(
+                activities.execute_agent_activity,
+                args=(job_id, step_id, next_agent, agent_input.model_dump()),
+                start_to_close_timeout=timedelta(minutes=10),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+            )
+
+            # Validate output (agent-aware)
+            validation_result = await workflow.execute_activity(
+                activities.validate_agent_output,
+                args=(next_agent, agent_result),
+                start_to_close_timeout=timedelta(minutes=2),
+            )
+
+            # Self-healing if needed (with retry cap)
+            if not validation_result["is_valid"]:
+                agent_name = next_agent
+                if agent_name not in healing_attempts:
+                    healing_attempts[agent_name] = 0
+
+                if healing_attempts[agent_name] < MAX_HEAL_ATTEMPTS:
+                    healing_attempts[agent_name] += 1
+                    agent_result = await workflow.execute_activity(
+                        activities.self_heal_agent_output,
+                        args=(next_agent, agent_result, validation_result),
+                        start_to_close_timeout=timedelta(minutes=5),
+                    )
+                    # Re-validate
+                    validation_result = await workflow.execute_activity(
+                        activities.validate_agent_output,
+                        args=(next_agent, agent_result),
+                        start_to_close_timeout=timedelta(minutes=2),
+                    )
+                else:
+                    workflow.logger.error(
+                        f"Max healing attempts reached for {agent_name}"
+                    )
+
+            # Check retrieval quality (if RAG agent)
+            if next_agent == "rag" and validation_result["is_valid"]:
+                retrieved_context = agent_result.get("output", {}).get(
+                    "retrieved_context", []
+                )
+                if retrieved_context:
+                    retrieval_quality = await workflow.execute_activity(
+                        activities.score_retrieval_quality,
+                        args=(retrieved_context, state.query),
+                        start_to_close_timeout=timedelta(seconds=30),
+                    )
+
+                    if retrieval_quality["confidence"] < MIN_RETRIEVAL_CONFIDENCE:
+                        workflow.logger.warn(
+                            "Low retrieval quality, triggering re-search"
+                        )
+                        # Trigger re-search activity
+                        new_search_results = await workflow.execute_activity(
+                            activities.re_search_activity,
+                            args=(state.query, state.subtasks),
+                            start_to_close_timeout=timedelta(minutes=5),
+                        )
+                        # Update state with new results
+                        from src.orchestration.state import SearchResult
+
+                        state.search_results.extend(
+                            [
+                                SearchResult(
+                                    title=r.get("title", ""),
+                                    url=r.get("url", ""),
+                                    snippet=r.get("snippet", ""),
+                                )
+                                for r in new_search_results
+                            ]
+                        )
+
+            # Update state deterministically
+            state = self._update_state_deterministically(
+                state, next_agent, agent_result, validation_result
+            )
+            state.step_count += 1
+
+            # Deduplicate security flags
+            security_flags = [
+                type("SecurityFlag", (), f) for f in agent_result.get("security_flags", [])
+            ]
+            new_summary = flag_manager.create_summary(security_flags)
+            state.security_flags_summary = flag_manager.merge_summaries(
+                state.security_flags_summary, new_summary
+            )
+
+            # Persist state snapshot (deterministic version)
+            await workflow.execute_activity(
+                activities.save_state_snapshot,
+                args=(str(job_id), state.model_dump(), state_version_counter),
+                start_to_close_timeout=timedelta(seconds=30),
+            )
+            state_version_counter += 1  # Deterministic increment
+
+            # Update queryable state for get_current_state / get_metrics
+            self._sync_queryable_state(state, job_id)
+
+            # Persist execution trace (external)
+            step = {
+                "step_id": step_id,
+                "agent_name": next_agent,
+                "input": agent_input.model_dump(),
+                "output": agent_result.get("output", {}),
+                "timestamp": workflow.now().isoformat(),
+                "duration": agent_result.get("duration", 0.0),
+                "status": "success" if validation_result["is_valid"] else "partial",
+            }
+            await workflow.execute_activity(
+                activities.record_execution_trace,
+                args=(str(job_id), step),
+                start_to_close_timeout=timedelta(seconds=30),
+            )
+
+            # Persist audit log with full security flags
+            await workflow.execute_activity(
+                activities.log_audit_entry,
+                args=(
+                    str(job_id),
+                    step_id,
+                    "agent_execution",
+                    agent_result,
+                    agent_result.get("security_flags", []),
+                ),
+                start_to_close_timeout=timedelta(seconds=30),
+            )
+
+        # Mark as complete
+        state.is_complete = True
+        self._sync_queryable_state(state, job_id)
+
+        # Generate PDF
+        if state.report:
+            citations_data = [c.model_dump() for c in state.citations]
+            pdf_path = await workflow.execute_activity(
+                activities.generate_pdf,
+                args=(str(job_id), state.report, citations_data),
+                start_to_close_timeout=timedelta(minutes=5),
+            )
+            self._sync_queryable_state(state, job_id)
+
+        # Update DB job status so list shows completed
+        await workflow.execute_activity(
+            activities.update_job_status,
+            args=(str(job_id), "completed"),
+            start_to_close_timeout=timedelta(seconds=30),
+        )
+
+        return str(job_id)
+
+    def _sync_queryable_state(self, state: ResearchState, job_id: str) -> None:
+        """Update queryable state and metrics for workflow queries (deterministic)."""
+        state_dict = state.model_dump()
+        # Frontend expects report_id for PDF download; report is keyed by job_id
+        if state.report:
+            state_dict["report_id"] = str(job_id)
+        self._current_state = state_dict
+
+        elapsed = 0.0
+        if self._start_time:
+            elapsed = (workflow.now() - self._start_time).total_seconds()
+        self._metrics = {
+            "is_complete": state.is_complete,
+            "current_step": state.step_count,
+            "max_steps": self._max_steps,
+            "total_cost": state.cost,
+            "total_tokens": 0,  # Not tracked in ResearchState
+            "elapsed_time": elapsed,
+        }
+
+    def _check_guardrails(
+        self, state: ResearchState, start_time: datetime, max_cost: float, max_steps: int, max_runtime_minutes: int
+    ) -> bool:
+        """Check all guardrails - must be deterministic"""
+        # Cost guardrail
+        if state.cost > max_cost:
+            workflow.logger.warn(
+                f"Cost guardrail triggered: {state.cost} > {max_cost}"
+            )
+            return False
+
+        # Step count guardrail
+        if state.step_count >= max_steps:
+            workflow.logger.warn(
+                f"Step count guardrail triggered: {state.step_count} >= {max_steps}"
+            )
+            return False
+
+        # Runtime guardrail
+        if start_time:
+            runtime_minutes = (
+                workflow.now() - start_time
+            ).total_seconds() / 60
+            if runtime_minutes > max_runtime_minutes:
+                workflow.logger.warn(
+                    f"Runtime guardrail triggered: {runtime_minutes} > {max_runtime_minutes}"
+                )
+                return False
+
+        return True
+
+    def _update_state_deterministically(
+        self,
+        state: ResearchState,
+        agent: str,
+        result: Dict[str, Any],
+        validation: Dict[str, Any],
+    ) -> ResearchState:
+        """Update state in deterministic order"""
+        # Create new state object (immutable update)
+        new_state = state.model_copy(deep=True)
+
+        output = result.get("output", {})
+
+        # Update based on agent type (deterministic order)
+        if agent == "planner":
+            subtasks = output.get("subtasks", [])
+            # Fallback: if planner returns no subtasks (e.g. API error), use query so pipeline can advance
+            if not subtasks and state.query:
+                subtasks = [state.query.strip()]
+                workflow.logger.warn(
+                    "Planner returned no subtasks; using query as single fallback subtask"
+                )
+            new_state.subtasks = subtasks
+        elif agent == "search":
+            from src.orchestration.state import SearchResult
+
+            new_state.search_results = [
+                SearchResult(**r) for r in output.get("search_results", [])
+            ]
+        elif agent == "scraper":
+            new_state.scraped_content.update(output.get("scraped_content", {}))
+        elif agent == "rag":
+            from src.orchestration.state import Document
+
+            new_state.retrieved_context = [
+                Document(**d) for d in output.get("retrieved_context", [])
+            ]
+        elif agent == "writer":
+            new_state.report = output.get("report", "")
+            from src.orchestration.state import Citation
+
+            new_state.citations = [
+                Citation(**c) for c in output.get("citations", [])
+            ]
+        elif agent == "critic":
+            from src.orchestration.state import Evaluation
+
+            eval_data = output.get("evaluation", {})
+            if eval_data:
+                new_state.evaluation = Evaluation(**eval_data)
+
+        # Update cost
+        new_state.cost += result.get("cost", 0.0)
+
+        # Update current agent
+        new_state.current_agent = agent
+
+        return new_state
+
