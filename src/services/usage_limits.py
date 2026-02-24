@@ -91,10 +91,14 @@ class UsageLimitsService:
         )
         tokens_this_month = result.scalar_one() or 0
 
+        # Frontend expects queries_limit/tokens_limit; keep *_limit aliases for backward compat
         return {
-            "queries_today": queries_today,
-            "queries_per_day_limit": user.queries_per_day,
-            "tokens_this_month": tokens_this_month,
-            "tokens_per_month_limit": user.tokens_per_month,
+            "queries_today": int(queries_today or 0),
+            "queries_limit": int(user.queries_per_day or 0),
+            "tokens_this_month": int(tokens_this_month or 0),
+            "tokens_limit": int(user.tokens_per_month or 0),
+            # legacy keys
+            "queries_per_day_limit": int(user.queries_per_day or 0),
+            "tokens_per_month_limit": int(user.tokens_per_month or 0),
         }
 

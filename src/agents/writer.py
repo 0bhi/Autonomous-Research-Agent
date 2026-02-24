@@ -7,6 +7,13 @@ from pydantic import BaseModel
 from typing import List, Dict, Any
 import time
 
+# Re-raise auth/forbidden so the activity fails instead of returning empty report
+try:
+    from openai import AuthenticationError, PermissionDeniedError
+except ImportError:
+    AuthenticationError = type(None)  # noqa: F811
+    PermissionDeniedError = type(None)  # noqa: F811
+
 
 class Citation(BaseModel):
     """Citation model"""
@@ -90,7 +97,15 @@ Requirements:
                 cost=cost,
                 duration=duration,
                 security_flags=security_flags,
+                metadata={
+                    "input_tokens": int(input_tokens),
+                    "output_tokens": int(output_tokens),
+                    "total_tokens": int(input_tokens + output_tokens),
+                },
             )
+        except (AuthenticationError, PermissionDeniedError):
+            # Don't hide 401/403: fail the activity so the workflow doesn't loop on empty report
+            raise
         except Exception as e:
             duration = time.time() - start_time
             return AgentResult(

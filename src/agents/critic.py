@@ -78,6 +78,11 @@ Also provide specific recommendations for improvement."""
                 cost=cost,
                 duration=duration,
                 security_flags=security_flags,
+                metadata={
+                    "input_tokens": int(input_tokens),
+                    "output_tokens": int(output_tokens),
+                    "total_tokens": int(input_tokens + output_tokens),
+                },
             )
         except Exception as e:
             duration = time.time() - start_time

@@ -55,6 +55,7 @@ class ResearchState(BaseModel):
     citations: List[Citation] = Field(default_factory=list)
     evaluation: Optional[Evaluation] = None
     cost: float = 0.0
+    total_tokens: int = 0
     errors: List[str] = Field(default_factory=list)
     security_flags_summary: Dict[str, int] = Field(
         default_factory=dict

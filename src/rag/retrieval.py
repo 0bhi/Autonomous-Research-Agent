@@ -1,10 +1,13 @@
 """RAG retrieval pipeline"""
 
+import logging
 from typing import List, Dict, Any, Optional
 from .vector_store import QdrantVectorStore
 from .embedder import Embedder
 from .chunking import get_chunker
 from src.orchestration.state import Document
+
+logger = logging.getLogger(__name__)
 
 
 class RetrievalPipeline:
@@ -48,7 +51,10 @@ class RetrievalPipeline:
 
         # Generate embeddings
         texts = [chunk["text"] for chunk in all_chunks]
+        total_chunks = len(texts)
+        logger.info("RAG index_documents: %s documents -> %s chunks to embed", len(documents), total_chunks)
         embeddings = await self.embedder.generate_embeddings(texts)
+        logger.info("RAG index_documents: embedded all %s chunks", total_chunks)
 
         # Add to vector store
         document_ids = await self.vector_store.add_documents(

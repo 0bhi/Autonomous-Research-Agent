@@ -9,7 +9,7 @@ from qdrant_client.models import (
     FieldCondition,
     MatchValue,
 )
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Tuple
 import os
 from uuid import uuid4
 
@@ -116,21 +116,22 @@ class QdrantVectorStore:
             if conditions:
                 filter_condition = Filter(must=conditions)
 
-        results = self.client.search(
+        response = self.client.query_points(
             collection_name=self.collection_name,
-            query_vector=query_embedding,
+            query=query_embedding,
             limit=limit,
             score_threshold=score_threshold,
             query_filter=filter_condition,
         )
+        results = response.points
 
         return [
             {
                 "id": result.id,
-                "text": result.payload.get("text", ""),
-                "source": result.payload.get("source", ""),
-                "url": result.payload.get("url", ""),
-                "metadata": result.payload,
+                "text": (result.payload or {}).get("text", ""),
+                "source": (result.payload or {}).get("source", ""),
+                "url": (result.payload or {}).get("url", ""),
+                "metadata": result.payload or {},
                 "score": result.score,
             }
             for result in results
@@ -150,10 +151,57 @@ class QdrantVectorStore:
     async def get_collection_info(self) -> Dict[str, Any]:
         """Get collection information"""
         collection_info = self.client.get_collection(self.collection_name)
+        config = collection_info.config
+        if config is not None and hasattr(config, "model_dump"):
+            config_dict = config.model_dump()
+        elif config is not None and hasattr(config, "dict"):
+            config_dict = config.dict()
+        else:
+            config_dict = None
         return {
-            "name": collection_info.name,
+            "name": self.collection_name,
             "points_count": collection_info.points_count,
-            "vectors_count": collection_info.vectors_count,
-            "config": collection_info.config.dict() if collection_info.config else None,
+            "vectors_count": getattr(
+                collection_info, "indexed_vectors_count", collection_info.points_count
+            ),
+            "config": config_dict,
         }
+
+    async def list_points(
+        self,
+        limit: int = 100,
+        offset: Optional[Any] = None,
+        text_preview_len: int = 200,
+    ) -> Tuple[List[Dict[str, Any]], Optional[Any]]:
+        """
+        List points (embeddings) in the collection with payload, for browsing.
+
+        Args:
+            limit: Max number of points to return.
+            offset: Pagination offset (point ID from previous response, or None for first page).
+            text_preview_len: Max length of text field in response for preview.
+
+        Returns:
+            (list of point dicts with id, text, source, url, text_preview, metadata), next_offset.
+        """
+        result, next_page_offset = self.client.scroll(
+            collection_name=self.collection_name,
+            limit=limit,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        points = []
+        for pt in result:
+            payload = pt.payload or {}
+            text = payload.get("text", "")
+            points.append({
+                "id": str(pt.id),
+                "text": text,
+                "text_preview": (text[:text_preview_len] + "…") if len(text) > text_preview_len else text,
+                "source": payload.get("source", ""),
+                "url": payload.get("url", ""),
+                "metadata": {k: v for k, v in payload.items() if k not in ("text", "source", "url")},
+            })
+        return points, next_page_offset
 

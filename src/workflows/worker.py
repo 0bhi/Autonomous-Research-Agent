@@ -1,6 +1,7 @@
 """Temporal worker"""
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 
@@ -10,6 +11,14 @@ from dotenv import load_dotenv
 _project_root = Path(__file__).resolve().parents[2]
 load_dotenv(_project_root / ".env")
 load_dotenv(_project_root / "webapp" / ".env.local", override=True)
+
+# Configure logging so activity logs (Executing agent / Completed agent) appear in terminal
+from src.observability.logging import setup_logging
+setup_logging(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format_type=os.getenv("LOG_FORMAT", "text"),
+)
+logger = logging.getLogger(__name__)
 
 from temporalio.client import Client
 from temporalio.worker import Worker
@@ -32,6 +41,7 @@ _workflow_runner = SandboxedWorkflowRunner(
 
 async def main():
     """Run Temporal worker"""
+    logger.info("Worker starting (task_queue=research-queue)")
     # Connect to Temporal
     client = await Client.connect(
         target_host=os.getenv("TEMPORAL_HOST", "localhost:7233"),
@@ -54,6 +64,7 @@ async def main():
             activities.record_execution_trace,
             activities.log_audit_entry,
             activities.update_job_status,
+            activities.record_job_cost,
             activities.generate_pdf,
         ],
     )

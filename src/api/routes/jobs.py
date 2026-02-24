@@ -74,8 +74,11 @@ async def list_jobs(
 async def get_job_status(
     job_id: str,
     client: Client = Depends(get_temporal_client),
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
 ):
-    """Get job status. Returns 200 with status 'failed' when workflow is in a failed state (query not possible)."""
+    """Get job status. Returns 200 with status 'failed' when workflow is in a failed state (query not possible).
+    When Temporal query fails (e.g. workflow completed), state is loaded from DB state_history so report is available."""
     handle = client.get_workflow_handle(job_id)
 
     try:
@@ -89,23 +92,43 @@ async def get_job_status(
             "metrics": metrics,
         }
     except Exception as query_err:
-        # Query can fail when workflow task failed (e.g. "Workflow Task in failed state"). Use describe().
+        # Query can fail when workflow completed/failed (no run to query). Use describe() and try DB state.
         try:
             desc = await handle.describe()
             api_status = _status_from_describe(desc.status)
+            metrics = {
+                "is_complete": api_status != "running",
+                "current_step": 0,
+                "max_steps": 0,
+                "total_cost": 0,
+                "total_tokens": 0,
+                "elapsed_time": 0,
+                "error": str(query_err),
+            }
+            state = {"_error": str(query_err), "query_unavailable": True}
+
+            # For completed/failed jobs, load latest state from DB so Report tab and PDF download work
+            job = await _get_job_for_user(db, job_id, user)
+            if job is not None:
+                try:
+                    history = await get_state_history(db, job_id, limit=1)
+                    if history and history[0].get("state"):
+                        state = dict(history[0]["state"])
+                        if state.get("report"):
+                            state["report_id"] = job_id
+                        # Prefer metrics from last snapshot if present
+                        if state.get("step_count") is not None:
+                            metrics["current_step"] = state.get("step_count", 0)
+                        if state.get("cost") is not None:
+                            metrics["total_cost"] = state.get("cost", 0)
+                except Exception:
+                    pass
+
             return {
                 "job_id": job_id,
                 "status": api_status,
-                "state": {"_error": str(query_err), "query_unavailable": True},
-                "metrics": {
-                    "is_complete": api_status != "running",
-                    "current_step": 0,
-                    "max_steps": 0,
-                    "total_cost": 0,
-                    "total_tokens": 0,
-                    "elapsed_time": 0,
-                    "error": str(query_err),
-                },
+                "state": state,
+                "metrics": metrics,
             }
         except Exception as describe_err:
             raise HTTPException(status_code=404, detail=f"Job not found: {describe_err}")

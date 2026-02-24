@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import os
 
-from src.api.routes import research, jobs, users, reports, streaming
+from src.api.routes import research, jobs, users, reports, streaming, dev
 from src.observability.tracing import setup_tracing
 from src.observability.metrics import setup_metrics
 from src.observability.logging import setup_logging
@@ -58,6 +58,7 @@ app.include_router(jobs.router, prefix="/api/v1", tags=["jobs"])
 app.include_router(streaming.router, prefix="/api/v1", tags=["streaming"])
 app.include_router(users.router, prefix="/api/v1", tags=["users"])
 app.include_router(reports.router, prefix="/api/v1", tags=["reports"])
+app.include_router(dev.router, prefix="/api/v1/dev", tags=["dev"])
 
 
 @app.get("/health")
