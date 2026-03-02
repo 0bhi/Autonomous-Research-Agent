@@ -1,7 +1,11 @@
 """Agent routing logic"""
 
+import os
 from typing import Optional, List
 from .state import ResearchState
+
+CRITIC_MIN_OVERALL_SCORE = float(os.getenv("CRITIC_MIN_OVERALL_SCORE", "0.8"))
+MAX_WRITER_REWRITES = int(os.getenv("MAX_WRITER_REWRITES", "1"))
 
 
 class AgentRouter:
@@ -68,13 +72,24 @@ class AgentRouter:
         if state.retrieved_context:
             completed.append("rag")
 
-        # Writer is complete if report exists
+        # Writer: not complete if no report, or if critic is unhappy and rewrite budget remains
         if state.report:
-            completed.append("writer")
+            critic_unhappy = (
+                state.evaluation is not None
+                and state.evaluation.overall_score < CRITIC_MIN_OVERALL_SCORE
+            )
+            if critic_unhappy and state.writer_iterations <= MAX_WRITER_REWRITES:
+                pass
+            else:
+                completed.append("writer")
 
-        # Critic is complete if evaluation exists
+        # Critic: not complete if no evaluation, or if critic is unhappy and rewrite budget remains
         if state.evaluation:
-            completed.append("critic")
+            critic_unhappy = state.evaluation.overall_score < CRITIC_MIN_OVERALL_SCORE
+            if critic_unhappy and state.writer_iterations <= MAX_WRITER_REWRITES:
+                pass
+            else:
+                completed.append("critic")
 
         return completed
 

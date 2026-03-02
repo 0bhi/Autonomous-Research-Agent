@@ -8,6 +8,7 @@ from pydantic import BaseModel
 class AgentInput(BaseModel):
     """Minimal agent input - only required fields"""
     agent_name: str
+    job_id: Optional[str] = None
     query: Optional[str] = None
     subtasks: Optional[list[str]] = None
     search_results: Optional[list[Dict[str, Any]]] = None
@@ -21,7 +22,7 @@ class AgentInputBuilder:
     """Build minimal inputs for agents"""
 
     def build_agent_input(
-        self, state: ResearchState, agent_name: str
+        self, state: ResearchState, agent_name: str, job_id: Optional[str] = None
     ) -> AgentInput:
         """
         Build minimal input for agent - only extract required fields
@@ -29,11 +30,14 @@ class AgentInputBuilder:
         Args:
             state: Current research state
             agent_name: Name of agent
+            job_id: Optional job identifier for Qdrant isolation
 
         Returns:
             Minimal agent input
         """
         input_data = {"agent_name": agent_name}
+        if job_id is not None:
+            input_data["job_id"] = job_id
 
         # Extract only fields needed by this agent
         if agent_name == "planner":

@@ -205,25 +205,47 @@ async def score_retrieval_quality(
 
 
 @activity.defn
-async def re_search_activity(query: str, subtasks: List[str]) -> List[Dict[str, Any]]:
-    """Re-search activity for low retrieval quality"""
-    logger.info("re_search_activity: start query=%s subtasks_count=%s", query[:50], len(subtasks))
+async def re_search_activity(
+    query: str, subtasks: List[str], seen_urls: List[str] = None,
+) -> List[Dict[str, Any]]:
+    """Re-search activity for low retrieval quality.
+
+    Fetches new search results while filtering out URLs that have already been
+    scraped/indexed (``seen_urls``) so the subsequent scraper + RAG pass
+    operates on genuinely new content.
+    """
+    seen_set = set(seen_urls or [])
+    logger.info(
+        "re_search_activity: start query=%s subtasks_count=%s seen_urls=%s",
+        query[:50], len(subtasks), len(seen_set),
+    )
     search_tool = WebSearchTool()
 
-    # Expand search with alternative queries
-    all_results = []
+    all_results: List[Dict[str, Any]] = []
 
-    # Search main query with variations
-    results, _ = await search_tool.search(query, num_results=5)
+    # Fetch more candidates than needed so we have room after filtering
+    results, _ = await search_tool.search(query, num_results=10)
     all_results.extend(results)
     logger.info("re_search_activity: main query returned %s results", len(results))
 
-    # Search subtasks
     for subtask in subtasks[:3]:
-        results, _ = await search_tool.search(subtask, num_results=3)
+        results, _ = await search_tool.search(subtask, num_results=5)
         all_results.extend(results)
-    logger.info("re_search_activity: done total_results=%s", len(all_results))
-    return all_results
+
+    # Deduplicate and drop already-seen URLs
+    filtered: List[Dict[str, Any]] = []
+    seen_in_batch: set = set()
+    for r in all_results:
+        url = r.get("url", "")
+        if url and url not in seen_set and url not in seen_in_batch:
+            filtered.append(r)
+            seen_in_batch.add(url)
+
+    logger.info(
+        "re_search_activity: done total_raw=%s after_filter=%s",
+        len(all_results), len(filtered),
+    )
+    return filtered
 
 
 @activity.defn

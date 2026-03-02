@@ -540,6 +540,18 @@ If you still hit limits:
 
 ---
 
+## Future Improvements
+
+These are genuine enhancements that go beyond the current scope:
+
+- **Redis-Backed Embedder Cache** — The current in-memory embedding cache works for single-worker deployments. For horizontal scaling, replace with a Redis cache keyed by content hash.
+- **Granular Guardrail Configuration** — Separate `max_agent_steps` from `max_total_activities`; consider dynamic step caps based on remaining cost budget.
+- **Failure Cleanup** — On workflow failure, mark the job as failed and store the error. Optionally clean partial vectors for the failed job.
+- **Embedding Cost Tracking** — Both Groq and Gemini are currently on free tiers, so dollar cost is correctly reported as zero. When switching to paid tiers, plug in per-token pricing for chat and embedding calls separately.
+- **Semantic Chunking** — The chunking layer currently supports recursive-character and sentence strategies. An embedding-similarity-based merge strategy could improve retrieval quality for long documents.
+
+---
+
 ## License
 
 MIT

@@ -63,6 +63,9 @@ class ResearchState(BaseModel):
     current_agent: Optional[str] = None
     is_complete: bool = False
     step_count: int = 0  # Workflow-controlled counter
+    writer_iterations: int = 0
+    re_search_attempts: int = 0
+    seen_urls: List[str] = Field(default_factory=list)
 
     model_config = ConfigDict(
         json_encoders={datetime: lambda v: v.isoformat()},

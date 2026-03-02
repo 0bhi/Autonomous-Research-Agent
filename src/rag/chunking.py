@@ -109,38 +109,11 @@ class SentenceChunker(ChunkingStrategy):
         return chunks
 
 
-class SemanticChunker(ChunkingStrategy):
-    """Semantic chunking (requires embeddings)"""
-
-    def __init__(self, similarity_threshold: float = 0.7):
-        self.similarity_threshold = similarity_threshold
-
-    def chunk(
-        self, text: str, embeddings: List[List[float]] = None, source: str = "", url: str = ""
-    ) -> List[Dict[str, Any]]:
-        """
-        Chunk text semantically based on embedding similarity
-
-        Note: This is a simplified version. Full implementation would
-        compute embeddings and group by similarity.
-        """
-        # Fallback to sentence chunking if no embeddings
-        if not embeddings:
-            chunker = SentenceChunker()
-            return chunker.chunk(text, source, url)
-
-        # TODO: Implement semantic similarity-based chunking
-        # For now, use sentence chunking
-        chunker = SentenceChunker()
-        return chunker.chunk(text, source, url)
-
-
 def get_chunker(strategy: str = "recursive") -> ChunkingStrategy:
     """Get chunker by strategy name"""
     chunkers = {
         "recursive": RecursiveCharacterChunker(),
         "sentence": SentenceChunker(),
-        "semantic": SemanticChunker(),
     }
     return chunkers.get(strategy, RecursiveCharacterChunker())
 

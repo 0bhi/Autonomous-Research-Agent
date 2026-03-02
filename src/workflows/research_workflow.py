@@ -15,6 +15,7 @@ from . import activities
 # Workflow constants
 MAX_HEAL_ATTEMPTS = int(os.getenv("MAX_HEAL_ATTEMPTS", "3"))
 MIN_RETRIEVAL_CONFIDENCE = float(os.getenv("MIN_RETRIEVAL_CONFIDENCE", "0.6"))
+MAX_RE_SEARCH_ATTEMPTS = int(os.getenv("MAX_RE_SEARCH_ATTEMPTS", "2"))
 
 
 @workflow.defn
@@ -91,8 +92,8 @@ class ResearchWorkflow:
                 workflow.logger.info("No next agent; exiting loop (job_id=%s)", job_id)
                 break
 
-            # Build minimal input
-            agent_input = input_builder.build_agent_input(state, next_agent)
+            # Build minimal input (thread job_id for Qdrant isolation)
+            agent_input = input_builder.build_agent_input(state, next_agent, job_id=str(job_id))
             workflow.logger.info("Calling execute_agent_activity for agent=%s (job_id=%s)", next_agent, job_id)
             # Execute agent as separate activity (use workflow.uuid4() for determinism)
             step_id = str(workflow.uuid4())
@@ -145,6 +146,7 @@ class ResearchWorkflow:
                     )
 
             # Check retrieval quality (if RAG agent)
+            re_search_triggered = False
             if next_agent == "rag" and validation_result["is_valid"]:
                 retrieved_context = agent_result.get("output", {}).get(
                     "retrieved_context", []
@@ -158,20 +160,28 @@ class ResearchWorkflow:
 
                     workflow.logger.info("Retrieval quality: confidence=%s (job_id=%s)", retrieval_quality["confidence"], job_id)
                     if retrieval_quality["confidence"] < MIN_RETRIEVAL_CONFIDENCE:
-                        workflow.logger.warn(
-                            "Low retrieval quality, triggering re-search (job_id=%s)", job_id
-                        )
-                        # Trigger re-search activity
-                        new_search_results = await workflow.execute_activity(
-                            activities.re_search_activity,
-                            args=(state.query, state.subtasks),
-                            start_to_close_timeout=timedelta(minutes=5),
-                        )
-                        # Update state with new results
-                        from src.orchestration.state import SearchResult
+                        if state.re_search_attempts < MAX_RE_SEARCH_ATTEMPTS:
+                            workflow.logger.warn(
+                                "Low retrieval quality (attempt %s/%s), triggering re-search (job_id=%s)",
+                                state.re_search_attempts + 1,
+                                MAX_RE_SEARCH_ATTEMPTS,
+                                job_id,
+                            )
 
-                        state.search_results.extend(
-                            [
+                            current_urls = [r.url for r in state.search_results]
+                            for url in current_urls:
+                                if url not in state.seen_urls:
+                                    state.seen_urls.append(url)
+
+                            new_search_results = await workflow.execute_activity(
+                                activities.re_search_activity,
+                                args=(state.query, state.subtasks, state.seen_urls),
+                                start_to_close_timeout=timedelta(minutes=5),
+                            )
+
+                            from src.orchestration.state import SearchResult
+
+                            state.search_results = [
                                 SearchResult(
                                     title=r.get("title", ""),
                                     url=r.get("url", ""),
@@ -179,7 +189,21 @@ class ResearchWorkflow:
                                 )
                                 for r in new_search_results
                             ]
-                        )
+
+                            state.re_search_attempts += 1
+                            re_search_triggered = True
+
+                            workflow.logger.info(
+                                "Re-search done: %s new results, state reset for scraper+rag re-run (job_id=%s)",
+                                len(new_search_results),
+                                job_id,
+                            )
+                        else:
+                            workflow.logger.warn(
+                                "Low retrieval quality but max re-search attempts (%s) reached, continuing with best-effort data (job_id=%s)",
+                                MAX_RE_SEARCH_ATTEMPTS,
+                                job_id,
+                            )
 
             # Update state deterministically
             workflow.logger.info("Updating state after agent=%s (job_id=%s)", next_agent, job_id)
@@ -187,6 +211,12 @@ class ResearchWorkflow:
                 state, next_agent, agent_result, validation_result
             )
             state.step_count += 1
+
+            # Clear after state update so _update_state_deterministically
+            # doesn't overwrite with the bad RAG output
+            if re_search_triggered:
+                state.scraped_content = {}
+                state.retrieved_context = []
             workflow.logger.info("State updated: step_count=%s (job_id=%s)", state.step_count, job_id)
 
             # Deduplicate security flags
@@ -367,6 +397,9 @@ class ResearchWorkflow:
             ]
         elif agent == "scraper":
             new_state.scraped_content.update(output.get("scraped_content", {}))
+            for url in output.get("scraped_content", {}).keys():
+                if url not in new_state.seen_urls:
+                    new_state.seen_urls.append(url)
         elif agent == "rag":
             from src.orchestration.state import Document
 
@@ -375,6 +408,8 @@ class ResearchWorkflow:
             ]
         elif agent == "writer":
             new_state.report = output.get("report", "")
+            new_state.writer_iterations = getattr(new_state, "writer_iterations", 0) + 1
+            new_state.evaluation = None
             from src.orchestration.state import Citation
 
             new_state.citations = [

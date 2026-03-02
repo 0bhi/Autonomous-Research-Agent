@@ -54,6 +54,7 @@ class RunFromRagRequest(BaseModel):
     query: str
     user_id: str = "dev"
     retrieval_limit: int = 10
+    job_id: Optional[str] = None
 
 
 class RunFromRagResponse(BaseModel):
@@ -76,11 +77,12 @@ async def run_from_rag(request: RunFromRagRequest) -> RunFromRagResponse:
     llm_provider = get_llm_provider()
     agents = get_agents()
 
-    # Retrieve from existing Qdrant (no indexing)
+    # Retrieve from existing Qdrant (no indexing), optionally scoped to a job
     rag_agent = agents["rag"]
     retrieved_docs = await rag_agent.retrieval_pipeline.retrieve(
         request.query,
         limit=request.retrieval_limit,
+        job_id=request.job_id,
     )
 
     if not retrieved_docs:

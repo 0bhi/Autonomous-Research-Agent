@@ -27,22 +27,24 @@ class RAGAgent(BaseAgent):
 
         query = agent_input.query or ""
         scraped_content = agent_input.scraped_content or {}
+        job_id = agent_input.job_id
 
         # Check security (advisory)
         security_flags = self._check_security(query)
 
-        # Index scraped content
+        # Index scraped content and capture dedup stats
         documents = [
             {"text": content, "source": url, "url": url}
             for url, content in scraped_content.items()
         ]
 
+        index_stats = {}
         if documents:
-            # Chunk and index
-            await self.retrieval_pipeline.index_documents(documents)
+            index_result = await self.retrieval_pipeline.index_documents(documents, job_id=job_id)
+            index_stats = index_result.to_dict()
 
-        # Retrieve relevant context
-        retrieved_docs = await self.retrieval_pipeline.retrieve(query, limit=10)
+        # Retrieve relevant context (job-scoped when job_id is present)
+        retrieved_docs = await self.retrieval_pipeline.retrieve(query, limit=10, job_id=job_id)
 
         # Convert to Document objects
         documents_list = [
@@ -57,9 +59,10 @@ class RAGAgent(BaseAgent):
             for doc in retrieved_docs
         ]
 
-        # Sanitize output
+        # Sanitize output (include dedup stats so they appear in execution trace)
         output_dict = {
-            "retrieved_context": [doc.model_dump() for doc in documents_list]
+            "retrieved_context": [doc.model_dump() for doc in documents_list],
+            "indexing_stats": index_stats,
         }
         sanitized_output, sanitize_flags = self._sanitize_output(output_dict)
         security_flags.extend(sanitize_flags)
@@ -68,8 +71,9 @@ class RAGAgent(BaseAgent):
 
         return AgentResult(
             output=sanitized_output,
-            cost=0.0,  # Embedding costs handled separately
+            cost=0.0,
             duration=duration,
             security_flags=security_flags,
+            metadata=index_stats,
         )
 
