@@ -1,6 +1,7 @@
 """User endpoints"""
 
 import hashlib
+import os
 import secrets
 import uuid
 
@@ -13,6 +14,7 @@ from src.database.session import get_db
 from src.database.models import User, ApiKey
 from src.api.middleware.auth import get_current_user, API_KEY_LOOKUP_PREFIX_LEN
 from src.services.usage_limits import UsageLimitsService
+from src.services.cache import CacheService
 
 router = APIRouter()
 
@@ -134,8 +136,22 @@ async def get_usage(
     db: AsyncSession = Depends(get_db),
 ):
     """Get usage stats"""
+    cache = CacheService()
+    cache_key = f"user:usage:{user.id}"
+
+    # Try cache first
+    cached = await cache.get_json(cache_key)
+    if cached is not None:
+        return cached
+
     service = UsageLimitsService()
     stats = await service.get_usage_stats(db, str(user.id))
+
+    # Cache for a short period to reduce DB load on dashboards
+    ttl = int(os.getenv("USAGE_CACHE_TTL_SECONDS", "30"))
+    if ttl > 0:
+        await cache.set_json(cache_key, stats, ttl_seconds=ttl)
+
     return stats
 
 

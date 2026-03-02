@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 import os
 
 from src.api.routes import research, jobs, users, reports, streaming, dev
+from src.api.middleware.rate_limit import RateLimitMiddleware
 from src.observability.tracing import setup_tracing
 from src.observability.metrics import setup_metrics
 from src.observability.logging import setup_logging
@@ -46,11 +47,21 @@ app = FastAPI(
 # CORS – allow local dev frontends
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Global rate limiting (per-client IP, per minute)
+rate_limit_rpm = int(os.getenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "60"))
+if rate_limit_rpm > 0:
+    app.add_middleware(RateLimitMiddleware, requests_per_minute=rate_limit_rpm)
 
 # Include routers
 app.include_router(research.router, prefix="/api/v1", tags=["research"])
