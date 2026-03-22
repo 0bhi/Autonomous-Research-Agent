@@ -125,23 +125,6 @@ async def get_report(
                     "created_at": job.updated_at.isoformat() if job.updated_at else (job.created_at.isoformat() if job.created_at else ""),
                 }
             raise HTTPException(status_code=404, detail="Report content not available yet")
-        # UUID but not user's job: try legacy Report table (report.id != job.id)
-        result = await db.execute(
-            select(Report).join(Job, Report.job_id == Job.id).where(
-                Report.id == uuid_module.UUID(report_id), Job.user_id == user.id
-            )
-        )
-        report = result.scalar_one_or_none()
-        if report:
-            return {
-                "id": str(report.id),
-                "job_id": str(report.job_id),
-                "query": "",  # legacy Report may not have query on Job
-                "content": report.content,
-                "citations": report.citations or [],
-                "pdf_path": report.pdf_path,
-                "created_at": report.created_at.isoformat(),
-            }
     # Legacy workflow id (research-...)
     if _is_workflow_id(report_id):
         if not _user_owns_workflow(report_id, str(user.id)):
@@ -203,16 +186,5 @@ async def download_pdf(
                 filename=f"report_{report_id}.pdf",
             )
 
-    # Fall back to Report table (legacy or other sources)
-    result = await db.execute(select(Report).where(Report.id == report_id))
-    report = result.scalar_one_or_none()
-    if not report or not report.pdf_path:
-        raise HTTPException(status_code=404, detail="PDF not found")
-    if not os.path.exists(report.pdf_path):
-        raise HTTPException(status_code=404, detail="PDF file not found")
-    return FileResponse(
-        report.pdf_path,
-        media_type="application/pdf",
-        filename=f"report_{report_id}.pdf",
-    )
+    raise HTTPException(status_code=404, detail="PDF not found")
 

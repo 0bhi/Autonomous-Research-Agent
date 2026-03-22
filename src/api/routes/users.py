@@ -35,17 +35,15 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    """Login response - id/email for NextAuth; api_key kept for backward compat"""
+    """Login response - id/email for NextAuth."""
     id: str
     email: str
-    api_key: str  # kept for legacy clients; NextAuth does not use it
 
 
 class UserResponse(BaseModel):
     """User response"""
     id: str
     email: str
-    api_key: str
     queries_per_day: int
     tokens_per_month: int
     created_at: str
@@ -91,14 +89,10 @@ async def create_user(
     if existing_user:
         raise HTTPException(status_code=400, detail="User already exists")
 
-    # Generate API key
-    api_key = secrets.token_urlsafe(32)
-
     # Create user
     user = User(
         id=uuid.uuid4(),
         email=email,
-        api_key=api_key,
         queries_per_day=request.queries_per_day,
         tokens_per_month=request.tokens_per_month,
     )
@@ -110,7 +104,6 @@ async def create_user(
     return UserResponse(
         id=str(user.id),
         email=user.email,
-        api_key=user.api_key,
         queries_per_day=user.queries_per_day,
         tokens_per_month=user.tokens_per_month,
         created_at=user.created_at.isoformat(),
@@ -121,13 +114,13 @@ async def create_user(
 async def login_by_email(
     request: LoginRequest, db: AsyncSession = Depends(get_db)
 ):
-    """Log in with email. Returns api_key for client to store (user never sees it)."""
+    """Log in with email. Returns user id and email for client."""
     email = _normalize_email(request.email)
     result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=401, detail="No account with this email")
-    return LoginResponse(id=str(user.id), email=user.email, api_key=user.api_key)
+    return LoginResponse(id=str(user.id), email=user.email)
 
 
 @router.get("/users/me/usage")

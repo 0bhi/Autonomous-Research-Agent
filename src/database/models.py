@@ -15,7 +15,6 @@ class User(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email = Column(String(255), unique=True, nullable=False, index=True)
-    api_key = Column(String(255), unique=True, nullable=False, index=True)
     queries_per_day = Column(Integer, default=20)
     tokens_per_month = Column(Integer, default=1000000)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

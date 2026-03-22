@@ -56,7 +56,7 @@ async def _get_user_from_jwt(token: str, secret: str, db: AsyncSession) -> tuple
 
 
 async def _get_user_from_api_key(api_key: str, db: AsyncSession) -> User | None:
-    """Resolve user from X-API-Key (managed key or legacy User.api_key)."""
+    """Resolve user from X-API-Key (managed API keys)."""
     if not api_key:
         return None
     if len(api_key) >= API_KEY_LOOKUP_PREFIX_LEN and api_key.startswith("ra_"):
@@ -68,8 +68,7 @@ async def _get_user_from_api_key(api_key: str, db: AsyncSession) -> User | None:
         if row and row.key_hash == _hash_key(api_key):
             result = await db.execute(select(User).where(User.id == row.user_id))
             return result.scalar_one_or_none()
-    result = await db.execute(select(User).where(User.api_key == api_key))
-    return result.scalar_one_or_none()
+    return None
 
 
 async def get_current_user(
